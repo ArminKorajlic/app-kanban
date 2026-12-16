@@ -441,3 +441,15 @@ test('shared author labels use membership, never a claimed host, including legac
   assert.deepEqual(entryAuthorship({ via: 'agent' }), { own: true, label: 'Your agent' })
   assert.equal(entryAuthorship(forged, { shared: true, memberIds: ['attacker'] }).own, true)
 })
+
+test('comments and their activity excerpts count whole characters like the host', async () => {
+  const repo = createBoardRepository(privateFixture())
+  const excerpt = 'a'.repeat(299) + '🎯'
+  const text = excerpt + 'b'.repeat(MAX_COMMENT_CHARS - 301) + '✅'
+  const original = comment('unicode', '2026-10-09T08:00:00Z', text)
+  assert.ok(normalizeComment(original).text === text, 'reading a full comment must preserve its last character')
+  const result = await repo.addComment('b', 'c1', text)
+  assert.equal(result.activity.at(-1).text, excerpt)
+  assert.equal((await repo.readCard('b', 'c1')).comments[0].text, text)
+  await assert.rejects(repo.addComment('b', 'c1', text + 'x'), { code: 'comment-too-long' })
+})

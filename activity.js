@@ -33,7 +33,7 @@ export const ACTIVITY_TYPES = [
 ]
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/u
-const clip = value => typeof value === 'string' ? value.trim().slice(0, MAX_ACTIVITY_TEXT) : ''
+const clip = value => typeof value === 'string' ? [...value.trim()].slice(0, MAX_ACTIVITY_TEXT).join('') : ''
 const text = value => typeof value === 'string' ? value : ''
 
 function byId(items) {

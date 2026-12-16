@@ -439,7 +439,8 @@ export function createBoardRepository({ storage, request = globalThis.fetch, via
     if (!COMMENT_ID.test(String(id))) throw boardError('Comment id is invalid.', 'invalid-comment')
     const body = String(text ?? '').trim()
     if (!body) throw boardError('A comment must have text.', 'invalid-comment')
-    if (body.length > MAX_COMMENT_CHARS) {
+    // Match the host's character limit, not the number of UTF-16 code units.
+    if ([...body].length > MAX_COMMENT_CHARS) {
       throw boardError(`A comment can be at most ${MAX_COMMENT_CHARS.toLocaleString()} characters.`, 'comment-too-long')
     }
     const entry = await authority(boardId)

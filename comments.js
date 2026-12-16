@@ -29,7 +29,7 @@ export function normalizeComment(comment) {
   if (typeof comment.at !== 'string' || Number.isNaN(Date.parse(comment.at))) return null
   const text = clip(comment.text)
   if (!text) return null
-  const normalized = { id: comment.id, at: comment.at, text: text.slice(0, MAX_COMMENT_CHARS) }
+  const normalized = { id: comment.id, at: comment.at, text: [...text].slice(0, MAX_COMMENT_CHARS).join('') }
   if (comment.via === 'agent') normalized.via = 'agent'
   // A private board's comments carry no author: they are the owner's.
   if (comment.by && typeof comment.by === 'object') {
