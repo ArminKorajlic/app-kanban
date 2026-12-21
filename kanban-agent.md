@@ -52,6 +52,16 @@ Commands and stdin shapes:
   `labelNames` (shown by `read`) says what each colour means there, such as
   red = Urgent; choose the colour by that meaning.
 - `move-card BOARD_ID`: `{"cardId":"...","toColumnId":"...","beforeCardId":null}`
+- `set-checklist-item BOARD_ID`: `{"cardId":"...","itemId":"...","done":true}`
+- `add-checklist-item BOARD_ID`: `{"cardId":"...","text":"...","itemId":"optional-stable-id","done":false}`
+- `rename-checklist-item BOARD_ID`: `{"cardId":"...","itemId":"...","text":"..."}`
+- `remove-checklist-item BOARD_ID`: `{"cardId":"...","itemId":"..."}`
+
+A card's checklist is its list of `{id, text, done}` items, and the item IDs
+are shown when you read the card. `set-checklist-item` ticks or unticks an
+item. To replace a checklist, remove each old item and add the new ones. Each
+command is refused, and nothing is saved, when the card or item is missing or
+the text is blank.
 
 ## Marking a finished task done
 
@@ -89,9 +99,10 @@ neutral note; the link itself always works.
 
 ## Retries and limits
 
-Use a stable new card ID when retrying an add. An uncertain network response
-can mean the write landed; read before retrying, and reuse the same ID to avoid
-duplicates. Don't use a title alone as an idempotency key.
+Use a stable new card ID when retrying an add, and a stable `itemId` when
+retrying `add-checklist-item`. An uncertain network response can mean the write
+landed; read before retrying, and reuse the same ID to avoid duplicates. Don't
+use a title alone as an idempotency key.
 
 The helper never queues agent changes invisibly: connection failures are
 reported as not confirmed. Read-only boards are not editable. No sharing,

@@ -98,6 +98,16 @@ test('CLI writes private and shared boards through their authority using JSON an
     await assert.rejects(run('add-card', { id: '__proto__', columnId: 'todo', title: 'Unsafe' }), /safe non-empty string/)
     await assert.rejects(run('read', undefined, '../../2/boards/private'), /Usage/)
     assert.equal(sharedWrites, 3)
+    const sharedWritesBeforeChecklist = sharedWrites
+    const sharedAdd = await run('add-checklist-item', { cardId: 'stable', itemId: 'shared-1', text: 'Shared step' })
+    assert.equal(sharedAdd.authority, 'shared')
+    assert.deepEqual(remote.cards.stable.checklist, [{ id: 'shared-1', text: 'Shared step', done: false }])
+    await run('rename-checklist-item', { cardId: 'stable', itemId: 'shared-1', text: 'Renamed step' })
+    assert.equal(remote.cards.stable.checklist[0].text, 'Renamed step')
+    await run('remove-checklist-item', { cardId: 'stable', itemId: 'shared-1' })
+    assert.deepEqual(remote.cards.stable.checklist, [])
+    assert.equal(sharedWrites, sharedWritesBeforeChecklist + 3)
+
     const priorCacheWrites = cacheWrites
     serviceUnavailable = true
     await assert.rejects(run('update-card', {cardId:'stable', patch:{notes:'Unconfirmed'}}), /Service unavailable/)
@@ -105,7 +115,7 @@ test('CLI writes private and shared boards through their authority using JSON an
     shared = false; local = makeBoard(); cacheWrites = 0
     assert.equal((await run('add-card', input)).authority, 'private')
     assert.equal(cacheWrites, 1)
-    assert.equal(sharedWrites, 3)
+    assert.equal(sharedWrites, sharedWritesBeforeChecklist + 3)
 
     local.cards.stable.assignee = 'Me'
     const dryRun = await run('sync-open-prs', undefined, '--dry-run')
@@ -125,6 +135,30 @@ test('CLI writes private and shared boards through their authority using JSON an
     await run('set-checklist-item', { cardId: 'stable', itemId: 'check-1', done: true })
     assert.equal(local.cards.stable.checklist[0].done, true)
     await assert.rejects(run('set-checklist-item', { cardId: 'stable', itemId: 'stale', done: true }), /Checklist item was not found/)
+
+    const added = await run('add-checklist-item', { cardId: 'stable', itemId: 'check-2', text: '  Ship  ' })
+    assert.deepEqual(added.card.checklist.at(-1), { id: 'check-2', text: 'Ship', done: false })
+    await run('add-checklist-item', { cardId: 'stable', itemId: 'check-2', text: 'Ship' })
+    assert.deepEqual(local.cards.stable.checklist.map(item => item.id), ['check-1', 'check-2'],
+      'a retried add with the same itemId does not duplicate the item')
+    const generated = await run('add-checklist-item', { cardId: 'stable', text: 'Announce', done: true })
+    assert.equal(local.cards.stable.checklist.find(item => item.text === 'Announce').done, true)
+    assert.ok(generated.card.checklist.at(-1).id)
+    await assert.rejects(run('add-checklist-item', { cardId: 'stable', text: '   ' }), /non-empty text/)
+    await assert.rejects(run('add-checklist-item', { cardId: 'missing', text: 'Orphan' }), /Card was not found/)
+    await assert.rejects(run('add-checklist-item', { cardId: 'stable', itemId: 'check-2', text: 'Different' }), /was not saved/)
+
+    await run('rename-checklist-item', { cardId: 'stable', itemId: 'check-2', text: ' Ship it ' })
+    assert.equal(local.cards.stable.checklist.find(item => item.id === 'check-2').text, 'Ship it')
+    await assert.rejects(run('rename-checklist-item', { cardId: 'stable', itemId: 'check-2', text: ' ' }), /non-empty text/)
+    await assert.rejects(run('rename-checklist-item', { cardId: 'stable', itemId: 'stale', text: 'Nope' }), /Checklist item was not found/)
+    assert.equal(local.cards.stable.checklist.find(item => item.id === 'check-2').text, 'Ship it')
+
+    await run('remove-checklist-item', { cardId: 'stable', itemId: 'check-2' })
+    assert.equal(local.cards.stable.checklist.some(item => item.id === 'check-2'), false)
+    await assert.rejects(run('remove-checklist-item', { cardId: 'stable', itemId: 'check-2' }), /Checklist item was not found/)
+    await assert.rejects(run('remove-checklist-item', { cardId: 'stable', itemId: '__proto__' }), /itemId/)
+    local.cards.stable.checklist = [{ id: 'check-1', text: 'Review', done: true }]
 
     local.cards.stable.pullRequestUrls = []
     local.cards.stable.pullRequestUrl = ''

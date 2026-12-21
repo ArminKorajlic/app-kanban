@@ -193,6 +193,42 @@ async function syncOpenPrs(dryRun) {
   }
   return { matched, skipped, dryRun }
 }
+// The reducer silently ignores a missing card, a duplicate id, blank text or an
+// unknown item, so every edit says how the saved card must look to count.
+const checklistEdits = {
+  'add-checklist-item': {
+    needsText: true,
+    operation: ({ cardId, itemId, text, done }) => ({ type: 'add-checklist-item', cardId, item: { id: itemId, text, done } }),
+    saved: (item, text) => item?.text === text,
+  },
+  'rename-checklist-item': {
+    needsText: true, needsItem: true,
+    operation: ({ cardId, itemId, text }) => ({ type: 'update-checklist-item', cardId, itemId, text }),
+    saved: (item, text) => item?.text === text,
+  },
+  'remove-checklist-item': {
+    needsItem: true,
+    operation: ({ cardId, itemId }) => ({ type: 'delete-checklist-item', cardId, itemId }),
+    saved: item => !item,
+  },
+}
+async function editChecklist(command, boardId, data) {
+  const edit = checklistEdits[command]
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !validId(data.cardId)) throw new Error('cardId is required.')
+  const text = typeof data.text === 'string' ? data.text.trim() : ''
+  if (edit.needsText && !text) throw new Error('A non-empty text is required.')
+  if ((edit.needsItem || data.itemId !== undefined) && !validId(data.itemId)) throw new Error('itemId must be a safe non-empty string.')
+  if (data.done !== undefined && typeof data.done !== 'boolean') throw new Error('done must be a boolean.')
+  const itemId = data.itemId ?? uid()
+  const findItem = card => card?.checklist?.find(item => item?.id === itemId)
+  const card = (await repository.read(boardId)).doc.cards[data.cardId]
+  if (!card) throw new Error('Card was not found on this board.')
+  if (edit.needsItem && !findItem(card)) throw new Error('Checklist item was not found on the current card.')
+  const saved = await repository.mutate(boardId, edit.operation({ cardId: data.cardId, itemId, text, done: data.done === true }))
+  if (!edit.saved(findItem(saved.doc.cards[data.cardId]), text)) throw new Error('Checklist item was not saved.')
+  return { status: 'saved', appId, boardId, cardId: data.cardId, authority: saved.authority,
+    version: saved.version, card: saved.doc.cards[data.cardId] }
+}
 try {
   let result
   if (command === 'list') result = await repository.list()
@@ -230,6 +266,7 @@ try {
     result = { status: 'saved', appId, boardId, cardId: data.cardId, authority: saved.authority,
       version: saved.version, card: saved.doc.cards[data.cardId] }
   }
+  else if (Object.hasOwn(checklistEdits, command) && validId(boardId)) result = await editChecklist(command, boardId, await input())
   else if (['add-card', 'update-card', 'move-card'].includes(command) && validId(boardId)) {
     const data = await input()
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Input must be a JSON object.')
@@ -264,7 +301,7 @@ try {
     result = await completeMatchingCard(await input())
   } else if (command === 'sync-open-prs') {
     result = await syncOpenPrs(process.argv.includes('--dry-run'))
-  } else throw new Error('Usage: kanban.mjs list | create-board < input.json | read BOARD_ID | read-card BOARD_ID CARD_ID | add-card/update-card/move-card/set-checklist-item BOARD_ID < input.json | complete-matching-card < input.json | sync-open-prs [--dry-run]')
+  } else throw new Error('Usage: kanban.mjs list | create-board < input.json | read BOARD_ID | read-card BOARD_ID CARD_ID | add-card/update-card/move-card/set-checklist-item/add-checklist-item/rename-checklist-item/remove-checklist-item BOARD_ID < input.json | complete-matching-card < input.json | sync-open-prs [--dry-run]')
   console.log(JSON.stringify(result, null, 2))
 } catch (error) {
   console.error(JSON.stringify({ status: 'not-confirmed', error: error.message }))
