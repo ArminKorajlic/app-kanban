@@ -195,16 +195,19 @@ async function syncOpenPrs(dryRun) {
 }
 // The reducer silently ignores a missing card, a duplicate id, blank text or an
 // unknown item, so every edit says how the saved card must look to count.
+// An ignored duplicate add counts only as an exact retry; `conflict` names the
+// refusal when the item already on the card differs.
 const checklistEdits = {
   'add-checklist-item': {
     needsText: true,
     operation: ({ cardId, itemId, text, done }) => ({ type: 'add-checklist-item', cardId, item: { id: itemId, text, done } }),
-    saved: (item, text) => item?.text === text,
+    saved: (item, { text, done }) => item?.text === text && Boolean(item.done) === done,
+    conflict: 'Conflict: a checklist item with this itemId already has different text or checked state, so it was left unchanged.',
   },
   'rename-checklist-item': {
     needsText: true, needsItem: true,
     operation: ({ cardId, itemId, text }) => ({ type: 'update-checklist-item', cardId, itemId, text }),
-    saved: (item, text) => item?.text === text,
+    saved: (item, { text }) => item?.text === text,
   },
   'remove-checklist-item': {
     needsItem: true,
@@ -220,12 +223,14 @@ async function editChecklist(command, boardId, data) {
   if ((edit.needsItem || data.itemId !== undefined) && !validId(data.itemId)) throw new Error('itemId must be a safe non-empty string.')
   if (data.done !== undefined && typeof data.done !== 'boolean') throw new Error('done must be a boolean.')
   const itemId = data.itemId ?? uid()
+  const wanted = { cardId: data.cardId, itemId, text, done: data.done === true }
   const findItem = card => card?.checklist?.find(item => item?.id === itemId)
   const card = (await repository.read(boardId)).doc.cards[data.cardId]
   if (!card) throw new Error('Card was not found on this board.')
   if (edit.needsItem && !findItem(card)) throw new Error('Checklist item was not found on the current card.')
-  const saved = await repository.mutate(boardId, edit.operation({ cardId: data.cardId, itemId, text, done: data.done === true }))
-  if (!edit.saved(findItem(saved.doc.cards[data.cardId]), text)) throw new Error('Checklist item was not saved.')
+  const saved = await repository.mutate(boardId, edit.operation(wanted))
+  const item = findItem(saved.doc.cards[data.cardId])
+  if (!edit.saved(item, wanted)) throw new Error((item && edit.conflict) || 'Checklist item was not saved.')
   return { status: 'saved', appId, boardId, cardId: data.cardId, authority: saved.authority,
     version: saved.version, card: saved.doc.cards[data.cardId] }
 }

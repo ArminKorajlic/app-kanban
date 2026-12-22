@@ -61,7 +61,10 @@ A card's checklist is its list of `{id, text, done}` items, and the item IDs
 are shown when you read the card. `set-checklist-item` ticks or unticks an
 item. To replace a checklist, remove each old item and add the new ones. Each
 command is refused, and nothing is saved, when the card or item is missing or
-the text is blank.
+the text is blank. Adding an `itemId` that the card already has succeeds only
+as an exact retry, with the same `text` and `done` (false when omitted).
+Otherwise it is refused as a conflict and the item is left as it is: change it
+with `set-checklist-item` or `rename-checklist-item`.
 
 ## Marking a finished task done
 

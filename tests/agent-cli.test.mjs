@@ -9,6 +9,7 @@ test('CLI writes private and shared boards through their authority using JSON an
   ], cards: {} })
   let local = makeBoard(), remote = makeBoard(), version = 1, shared = true
   let cacheWrites = 0, sharedWrites = 0, serviceUnavailable = false, hiddenUnavailable = false
+  let loseNextWriteResponse = false
   const activityWrites = {}
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json')
@@ -16,6 +17,13 @@ test('CLI writes private and shared boards through their authority using JSON an
     let body = ''
     for await (const chunk of req) body += chunk
     const send = value => res.end(JSON.stringify(value))
+    // The write has landed; drop the connection before the caller hears so.
+    const loseResponse = () => {
+      if (!loseNextWriteResponse) return false
+      loseNextWriteResponse = false
+      req.socket.destroy()
+      return true
+    }
     if (req.method === 'PUT' && req.headers['content-type'] !== 'application/json') {
       res.writeHead(415); send({ detail: 'JSON required' }); return
     }
@@ -48,7 +56,11 @@ test('CLI writes private and shared boards through their authority using JSON an
       } })
     }
     if (req.url === '/api/storage/apps/1/boards/b.json') {
-      if (req.method === 'PUT') { cacheWrites++; local = JSON.parse(body); res.writeHead(204); res.end(); return }
+      if (req.method === 'PUT') {
+        cacheWrites++; local = JSON.parse(body)
+        if (loseResponse()) return
+        res.writeHead(204); res.end(); return
+      }
       res.setHeader('ETag', '"local"')
       return send(local)
     }
@@ -62,6 +74,7 @@ test('CLI writes private and shared boards through their authority using JSON an
         const data = JSON.parse(body)
         if (data.expected_version !== version) return send({ status: 'conflict' })
         remote = data.doc; sharedWrites++; version++
+        if (loseResponse()) return
         return send({ status: 'ok', version })
       }
       return send({ doc: remote, version })
@@ -81,6 +94,25 @@ test('CLI writes private and shared boards through their authority using JSON an
     child.on('close', code => code ? reject(new Error(stderr)) : resolve(JSON.parse(stdout)))
     child.stdin.end(JSON.stringify(input))
   })
+  // A repeated add counts as saved only when the item on the card has the same
+  // text and checked state, and it never edits the item that is already there.
+  const assertDuplicateAddsAreHonest = async board => {
+    const add = { cardId: 'stable', itemId: 'retry-1', text: 'Retried step' }
+    const stored = () => board().cards.stable.checklist.filter(item => item.id === add.itemId)
+    const unchecked = [{ id: 'retry-1', text: 'Retried step', done: false }]
+    loseNextWriteResponse = true
+    await assert.rejects(run('add-checklist-item', add), /not-confirmed/)
+    assert.deepEqual(stored(), unchecked, 'the add landed although its response was lost')
+    assert.equal((await run('add-checklist-item', add)).status, 'saved')
+    await assert.rejects(run('add-checklist-item', { ...add, done: true }), /Conflict/)
+    await assert.rejects(run('add-checklist-item', { ...add, text: 'Other step' }), /Conflict/)
+    assert.deepEqual(stored(), unchecked)
+
+    await run('set-checklist-item', { cardId: 'stable', itemId: add.itemId, done: true })
+    await assert.rejects(run('add-checklist-item', add), /Conflict/)
+    assert.equal((await run('add-checklist-item', { ...add, done: true })).status, 'saved')
+    assert.deepEqual(stored(), [{ ...unchecked[0], done: true }])
+  }
   try {
     const input = { id: 'stable', columnId: 'todo', title: 'Fixture card' }
     assert.equal((await run('add-card', input)).authority, 'shared')
@@ -107,6 +139,8 @@ test('CLI writes private and shared boards through their authority using JSON an
     await run('remove-checklist-item', { cardId: 'stable', itemId: 'shared-1' })
     assert.deepEqual(remote.cards.stable.checklist, [])
     assert.equal(sharedWrites, sharedWritesBeforeChecklist + 3)
+    await assertDuplicateAddsAreHonest(() => remote)
+    const sharedWritesAfterChecklist = sharedWrites
 
     const priorCacheWrites = cacheWrites
     serviceUnavailable = true
@@ -115,7 +149,7 @@ test('CLI writes private and shared boards through their authority using JSON an
     shared = false; local = makeBoard(); cacheWrites = 0
     assert.equal((await run('add-card', input)).authority, 'private')
     assert.equal(cacheWrites, 1)
-    assert.equal(sharedWrites, sharedWritesBeforeChecklist + 3)
+    assert.equal(sharedWrites, sharedWritesAfterChecklist)
 
     local.cards.stable.assignee = 'Me'
     const dryRun = await run('sync-open-prs', undefined, '--dry-run')
@@ -146,7 +180,7 @@ test('CLI writes private and shared boards through their authority using JSON an
     assert.ok(generated.card.checklist.at(-1).id)
     await assert.rejects(run('add-checklist-item', { cardId: 'stable', text: '   ' }), /non-empty text/)
     await assert.rejects(run('add-checklist-item', { cardId: 'missing', text: 'Orphan' }), /Card was not found/)
-    await assert.rejects(run('add-checklist-item', { cardId: 'stable', itemId: 'check-2', text: 'Different' }), /was not saved/)
+    await assert.rejects(run('add-checklist-item', { cardId: 'stable', itemId: 'check-2', text: 'Different' }), /Conflict/)
 
     await run('rename-checklist-item', { cardId: 'stable', itemId: 'check-2', text: ' Ship it ' })
     assert.equal(local.cards.stable.checklist.find(item => item.id === 'check-2').text, 'Ship it')
@@ -159,6 +193,7 @@ test('CLI writes private and shared boards through their authority using JSON an
     await assert.rejects(run('remove-checklist-item', { cardId: 'stable', itemId: 'check-2' }), /Checklist item was not found/)
     await assert.rejects(run('remove-checklist-item', { cardId: 'stable', itemId: '__proto__' }), /itemId/)
     local.cards.stable.checklist = [{ id: 'check-1', text: 'Review', done: true }]
+    await assertDuplicateAddsAreHonest(() => local)
 
     local.cards.stable.pullRequestUrls = []
     local.cards.stable.pullRequestUrl = ''
