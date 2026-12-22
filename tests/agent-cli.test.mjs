@@ -10,6 +10,7 @@ test('CLI writes private and shared boards through their authority using JSON an
   let local = makeBoard(), remote = makeBoard(), version = 1, shared = true
   let cacheWrites = 0, sharedWrites = 0, serviceUnavailable = false, hiddenUnavailable = false
   let loseNextWriteResponse = false
+  let rivalEdit = null // another writer's change that beats the next private save
   const activityWrites = {}
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json')
@@ -56,6 +57,10 @@ test('CLI writes private and shared boards through their authority using JSON an
       } })
     }
     if (req.url === '/api/storage/apps/1/boards/b.json') {
+      if (req.method === 'PUT' && rivalEdit) {
+        rivalEdit(); rivalEdit = null
+        res.writeHead(412); return send({})
+      }
       if (req.method === 'PUT') {
         cacheWrites++; local = JSON.parse(body)
         if (loseResponse()) return
@@ -112,6 +117,35 @@ test('CLI writes private and shared boards through their authority using JSON an
     await assert.rejects(run('add-checklist-item', add), /Conflict/)
     assert.equal((await run('add-checklist-item', { ...add, done: true })).status, 'saved')
     assert.deepEqual(stored(), [{ ...unchecked[0], done: true }])
+  }
+  // Saving a private board also rewrites old card fields, so an edit that is
+  // refused, or is already there, must not reach the save at all.
+  const assertNoNeedlessPrivateSaves = async () => {
+    local.cards.legacy = { id: 'legacy', title: 'Old card', images: [{ id: 'img-1' }] }
+    const item = { id: 'kept-1', text: 'Kept step', done: false }
+    const add = { cardId: 'stable', itemId: item.id, text: item.text }
+    const rename = { ...add, text: 'New words' }
+    const checklist = () => local.cards.stable.checklist
+    local.cards.stable.checklist = [{ ...item }]
+    const writes = cacheWrites
+
+    assert.equal((await run('add-checklist-item', add)).status, 'saved')
+    await assert.rejects(run('add-checklist-item', { ...add, done: true }), /Conflict/)
+
+    // The same refusals when the other writer arrives after the first read.
+    rivalEdit = () => { local.cards.stable.checklist = [] }
+    await assert.rejects(run('rename-checklist-item', rename), /Checklist item was not found/)
+    rivalEdit = () => { local.cards.stable.checklist = [{ ...item, done: true }] }
+    local.cards.stable.checklist = []
+    await assert.rejects(run('add-checklist-item', add), /Conflict/)
+    rivalEdit = () => { local.cards.stable.checklist = [{ ...item }] }
+    local.cards.stable.checklist = []
+    assert.equal((await run('add-checklist-item', add)).status, 'saved')
+
+    assert.deepEqual(checklist(), [item])
+    assert.equal(cacheWrites, writes)
+    assert.deepEqual(local.cards.legacy.images, [{ id: 'img-1' }])
+    delete local.cards.legacy
   }
   try {
     const input = { id: 'stable', columnId: 'todo', title: 'Fixture card' }
@@ -194,6 +228,7 @@ test('CLI writes private and shared boards through their authority using JSON an
     await assert.rejects(run('remove-checklist-item', { cardId: 'stable', itemId: '__proto__' }), /itemId/)
     local.cards.stable.checklist = [{ id: 'check-1', text: 'Review', done: true }]
     await assertDuplicateAddsAreHonest(() => local)
+    await assertNoNeedlessPrivateSaves()
 
     local.cards.stable.pullRequestUrls = []
     local.cards.stable.pullRequestUrl = ''
